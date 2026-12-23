@@ -3,6 +3,7 @@ use crate::handle::Handle;
 use crate::model::HealthStatus;
 use crate::transport::{InboundText, Transport};
 use async_trait::async_trait;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
@@ -14,6 +15,7 @@ use tokio::sync::mpsc;
 pub struct ImsgCliTransport {
     bin: PathBuf,
     state_dir: Option<PathBuf>,
+    extra_env: HashMap<String, String>,
 }
 
 impl ImsgCliTransport {
@@ -21,13 +23,22 @@ impl ImsgCliTransport {
         Self {
             bin: bin.into(),
             state_dir,
+            extra_env: HashMap::new(),
         }
+    }
+
+    pub fn with_env(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
+        self.extra_env.insert(key.into(), value.into());
+        self
     }
 
     fn command(&self) -> Command {
         let mut cmd = Command::new(&self.bin);
         if let Some(dir) = &self.state_dir {
             cmd.env("IMSG_STATE_DIR", dir);
+        }
+        for (key, value) in &self.extra_env {
+            cmd.env(key, value);
         }
         cmd
     }
@@ -51,18 +62,25 @@ impl Transport for ImsgCliTransport {
 
     async fn health(&self) -> HealthStatus {
         match self.run(&["doctor"]).await {
-            Ok(output) if output.status.success() => HealthStatus {
-                ok: true,
-                transport: self.name().into(),
-                detail: "imsg doctor reported a usable session".into(),
-                telegram_configured: false,
-            },
-            Ok(output) => HealthStatus {
-                ok: false,
-                transport: self.name().into(),
-                detail: format!("imsg doctor exited {}", output.status.code().unwrap_or(-1)),
-                telegram_configured: false,
-            },
+            Ok(output) => {
+                let stdout = String::from_utf8_lossy(&output.stdout);
+                let ready = output.status.success()
+                    && !stdout.contains("[MISSING]")
+                    && !stdout.contains("incomplete");
+                HealthStatus {
+                    ok: ready,
+                    transport: self.name().into(),
+                    detail: doctor_detail(
+                        &output.stdout,
+                        if ready {
+                            "imsg doctor reported a usable session"
+                        } else {
+                            "imsg doctor reported an incomplete session"
+                        },
+                    ),
+                    telegram_configured: false,
+                }
+            }
             Err(err) => HealthStatus {
                 ok: false,
                 transport: self.name().into(),
@@ -123,6 +141,27 @@ impl Transport for ImsgCliTransport {
         Err(Error::Transport(format!(
             "imsg listen exited with {status}"
         )))
+    }
+}
+
+fn doctor_detail(stdout: &[u8], fallback: &str) -> String {
+    let text = String::from_utf8_lossy(stdout);
+    let lines: Vec<&str> = text
+        .lines()
+        .map(str::trim)
+        .filter(|line| {
+            line.starts_with("[OK]")
+                || line.starts_with("[MISSING]")
+                || line.starts_with("[WARN]")
+                || line.starts_with("All core checks")
+                || line.contains("step(s) incomplete")
+        })
+        .take(12)
+        .collect();
+    if lines.is_empty() {
+        fallback.to_string()
+    } else {
+        lines.join("; ")
     }
 }
 

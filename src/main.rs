@@ -1,8 +1,7 @@
 use imsgd::api::{self, ApiState};
 use imsgd::bot::BotEngine;
-use imsgd::config::{Config, TransportKind};
+use imsgd::config::Config;
 use imsgd::imsg_cli::ImsgCliTransport;
-use imsgd::mock::MockTransport;
 use imsgd::service::Service;
 use imsgd::store::Store;
 use imsgd::telegram::TelegramRuntime;
@@ -19,27 +18,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = Config::from_env()?;
     let store = Arc::new(Store::open(&config.state_dir)?);
-
-    let mock = if config.transport == TransportKind::Mock {
-        Some(Arc::new(MockTransport::new()))
-    } else {
-        None
-    };
-    let transport: Arc<dyn Transport> = match config.transport {
-        TransportKind::Mock => mock.clone().expect("mock transport"),
-        TransportKind::Imsg => Arc::new(ImsgCliTransport::new(
-            config.imsg_bin.clone(),
-            config.imsg_state_dir.clone(),
-        )),
-    };
+    let transport: Arc<dyn Transport> = Arc::new(ImsgCliTransport::new(
+        config.imsg_bin.clone(),
+        config.imsg_state_dir.clone(),
+    ));
 
     let telegram_configured = config.telegram_token.is_some();
     let service = Arc::new(Service::new(transport, store.clone(), telegram_configured));
 
     let listener_service = service.clone();
     tokio::spawn(async move {
-        if let Err(err) = listener_service.run_listener().await {
-            tracing::error!(error = %err, "listener stopped");
+        loop {
+            let health = listener_service.health().await;
+            if !health.ok {
+                tracing::warn!(detail = %health.detail, "waiting for a usable imsg session");
+                tokio::time::sleep(std::time::Duration::from_secs(15)).await;
+                continue;
+            }
+            if let Err(err) = listener_service.clone().run_listener().await {
+                tracing::error!(error = %err, "imsg listen stopped; retrying");
+            }
+            tokio::time::sleep(std::time::Duration::from_secs(5)).await;
         }
     });
 
@@ -60,17 +59,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tracing::info!("telegram bot disabled; set TELEGRAM_BOT_TOKEN to enable it");
     }
 
+    let health = service.health().await;
+    if health.ok {
+        tracing::info!(detail = %health.detail, "imsg session is ready");
+    } else {
+        tracing::warn!(detail = %health.detail, "imsg session is not ready");
+    }
+
     let app = api::router(ApiState {
         service,
         api_token: config.api_token,
-        mock,
     });
     let listener = TcpListener::bind(config.bind).await?;
-    tracing::info!(
-        bind = %config.bind,
-        transport = ?config.transport,
-        "imsgd listening"
-    );
+    tracing::info!(bind = %config.bind, bin = %config.imsg_bin.display(), "imsgd listening");
     axum::serve(listener, app).await?;
     Ok(())
 }
