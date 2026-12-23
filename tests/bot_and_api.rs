@@ -2,55 +2,88 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use imsgd::api::{self, ApiState};
 use imsgd::bot::{BotEngine, IncomingTelegram};
-use imsgd::mock::MockTransport;
+use imsgd::imsg_cli::ImsgCliTransport;
 use imsgd::service::Service;
 use imsgd::store::Store;
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use tower::ServiceExt;
 
-fn temp_store() -> (tempfile_guard::TempDir, Arc<Store>) {
-    let dir = tempfile_guard::TempDir::new();
-    let store = Arc::new(Store::open(dir.path()).unwrap());
-    (dir, store)
+fn fixture_bin() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/support/imsg")
 }
 
-async fn setup() -> (
-    tempfile_guard::TempDir,
-    Arc<MockTransport>,
-    Arc<Service>,
-    Arc<Store>,
-) {
-    let (dir, store) = temp_store();
-    let mock = Arc::new(MockTransport::new());
-    let service = Arc::new(Service::new(mock.clone(), store.clone(), false));
+struct Harness {
+    _dir: tempfile_guard::TempDir,
+    log: PathBuf,
+    inbound: PathBuf,
+    service: Arc<Service>,
+    store: Arc<Store>,
+}
+
+async fn setup(unreachable: Option<&str>) -> Harness {
+    setup_with(unreachable, false).await
+}
+
+async fn setup_with(unreachable: Option<&str>, doctor_incomplete: bool) -> Harness {
+    let dir = tempfile_guard::TempDir::new();
+    let store = Arc::new(Store::open(dir.path()).unwrap());
+    let log = dir.path().join("imsg.log");
+    let inbound = dir.path().join("inbound.txt");
+    let mut transport = ImsgCliTransport::new(fixture_bin(), None)
+        .with_env("IMSG_TEST_LOG", log.display().to_string())
+        .with_env("IMSG_TEST_INBOUND", inbound.display().to_string());
+    if let Some(handle) = unreachable {
+        transport = transport.with_env("IMSG_TEST_UNREACHABLE", handle);
+    }
+    if doctor_incomplete {
+        transport = transport.with_env("IMSG_TEST_DOCTOR_INCOMPLETE", "1");
+    }
+    let service = Arc::new(Service::new(Arc::new(transport), store.clone(), false));
     let listener = service.clone();
     tokio::spawn(async move {
         let _ = listener.run_listener().await;
     });
-    (dir, mock, service, store)
+    Harness {
+        _dir: dir,
+        log,
+        inbound,
+        service,
+        store,
+    }
+}
+
+fn logged(path: &PathBuf) -> String {
+    std::fs::read_to_string(path).unwrap_or_default()
 }
 
 #[tokio::test]
 async fn send_accepts_phone_and_email() {
-    let (_dir, mock, service, _store) = setup().await;
-    service
+    let harness = setup(None).await;
+    harness
+        .service
         .send("+1 (555) 123-4567", "hello phone")
         .await
         .unwrap();
-    service
+    harness
+        .service
         .send("Alice@Example.com", "hello email")
         .await
         .unwrap();
-    let sent = mock.sent().await;
-    assert_eq!(sent[0].0.to_string(), "+15551234567");
-    assert_eq!(sent[1].0.to_string(), "alice@example.com");
+    let output = logged(&harness.log);
+    assert!(output.contains("send tel:+15551234567 hello phone"));
+    assert!(output.contains("send mailto:alice@example.com hello email"));
 }
 
 #[tokio::test]
 async fn bot_send_and_reply_route_to_the_same_handle() {
-    let (_dir, mock, service, store) = setup().await;
-    let engine = BotEngine::new(service.clone(), store.clone(), HashSet::from([42]));
+    let harness = setup(None).await;
+    let engine = BotEngine::new(
+        harness.service.clone(),
+        harness.store.clone(),
+        HashSet::from([42]),
+    );
 
     let ignored = engine
         .handle(IncomingTelegram {
@@ -79,7 +112,8 @@ async fn bot_send_and_reply_route_to_the_same_handle() {
         imsgd::bot::BotAction::Reply("sent to alice@example.com".into())
     );
 
-    store
+    harness
+        .store
         .remember_reply_target(99, 50, &imsgd::Handle::parse("alice@example.com").unwrap())
         .await
         .unwrap();
@@ -97,16 +131,22 @@ async fn bot_send_and_reply_route_to_the_same_handle() {
         replied,
         imsgd::bot::BotAction::Reply("sent to alice@example.com".into())
     );
-    assert_eq!(mock.sent().await.len(), 2);
+    let output = logged(&harness.log);
+    assert_eq!(
+        output
+            .lines()
+            .filter(|line| line.starts_with("send mailto:alice@example.com"))
+            .count(),
+        2
+    );
 }
 
 #[tokio::test]
-async fn api_send_and_mock_inbound() {
-    let (_dir, mock, service, _store) = setup().await;
+async fn api_send_and_listen_inbound() {
+    let harness = setup(None).await;
     let app = api::router(ApiState {
-        service: service.clone(),
+        service: harness.service.clone(),
         api_token: None,
-        mock: Some(mock),
     });
 
     let send = app
@@ -125,38 +165,40 @@ async fn api_send_and_mock_inbound() {
         .unwrap();
     assert_eq!(send.status(), StatusCode::CREATED);
 
-    let inbound = app
-        .clone()
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1/mock/inbound")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"from":"bob@example.com","text":"ping"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(inbound.status(), StatusCode::ACCEPTED);
+    std::fs::write(
+        &harness.inbound,
+        "[msg] mailto:bob@example.com (ABC-123, verified=Some(true), attachments=0): ping\n",
+    )
+    .unwrap();
 
     let mut history = Vec::new();
-    for _ in 0..20 {
-        history = service.store().history("bob@example.com").await;
+    for _ in 0..40 {
+        history = harness.service.store().history("bob@example.com").await;
         if !history.is_empty() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].text, "ping");
 }
 
 #[tokio::test]
+async fn incomplete_doctor_is_unhealthy() {
+    let harness = setup_with(None, true).await;
+    let health = harness.service.health().await;
+    assert!(!health.ok);
+    assert!(health.detail.contains("[MISSING]"));
+}
+
+#[tokio::test]
 async fn unreachable_handle_is_rejected() {
-    let (_dir, mock, service, _store) = setup().await;
-    let handle = imsgd::Handle::parse("+15550001111").unwrap();
-    mock.mark_unreachable(&handle).await;
-    let err = service.send("+15550001111", "nope").await.unwrap_err();
+    let harness = setup(Some("tel:+15550001111")).await;
+    let err = harness
+        .service
+        .send("+15550001111", "nope")
+        .await
+        .unwrap_err();
     assert!(err.to_string().contains("not reachable"));
 }
 

@@ -1,7 +1,5 @@
 use crate::error::Error;
-use crate::mock::MockTransport;
 use crate::service::Service;
-use crate::transport::InboundText;
 use axum::extract::{Path, Request, State};
 use axum::http::{header::AUTHORIZATION, StatusCode};
 use axum::middleware::{self, Next};
@@ -20,7 +18,6 @@ use tokio_stream::StreamExt;
 pub struct ApiState {
     pub service: Arc<Service>,
     pub api_token: Option<String>,
-    pub mock: Option<Arc<MockTransport>>,
 }
 
 pub fn router(state: ApiState) -> Router {
@@ -30,7 +27,6 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/chats", get(list_chats))
         .route("/v1/chats/{chat_id}/messages", get(chat_history))
         .route("/v1/events", get(events))
-        .route("/v1/mock/inbound", post(mock_inbound))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
 
     Router::new().merge(protected).with_state(state)
@@ -96,44 +92,9 @@ async fn events(
     Sse::new(hello.chain(stream)).keep_alive(KeepAlive::default())
 }
 
-#[derive(Deserialize)]
-struct MockInboundBody {
-    from: String,
-    text: String,
-}
-
-async fn mock_inbound(
-    State(state): State<ApiState>,
-    Json(body): Json<MockInboundBody>,
-) -> Result<impl IntoResponse, ApiError> {
-    let Some(mock) = &state.mock else {
-        return Err(ApiError::status(
-            StatusCode::NOT_FOUND,
-            "mock inbound is available only when IMSGD_TRANSPORT=mock",
-        ));
-    };
-    let handle = crate::handle::Handle::parse(&body.from)?;
-    mock.inject(InboundText {
-        handle,
-        text: body.text,
-        remote_id: None,
-    })
-    .await?;
-    Ok(StatusCode::ACCEPTED)
-}
-
 struct ApiError {
     status: StatusCode,
     message: String,
-}
-
-impl ApiError {
-    fn status(status: StatusCode, message: impl Into<String>) -> Self {
-        Self {
-            status,
-            message: message.into(),
-        }
-    }
 }
 
 impl From<Error> for ApiError {
