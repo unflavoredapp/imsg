@@ -286,6 +286,49 @@ async fn api_rejects_missing_token() {
 }
 
 #[tokio::test]
+async fn start_shows_connect_welcome_until_registered() {
+    let incomplete = setup_with(None, true).await;
+    let engine = BotEngine::new(
+        incomplete.service.clone(),
+        incomplete.store.clone(),
+        HashSet::from([42]),
+    );
+    let welcome = engine
+        .handle(IncomingTelegram {
+            user_id: 42,
+            chat_id: 99,
+            message_id: 1,
+            text: "/start".into(),
+            reply_to_message_id: None,
+            attachment_path: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        welcome,
+        imsgd::bot::BotAction::Welcome {
+            text: imsgd::bot::connect_welcome(),
+            show_connect: true,
+        }
+    );
+
+    let ready = setup(None).await;
+    let engine = BotEngine::new(
+        ready.service.clone(),
+        ready.store.clone(),
+        HashSet::from([42]),
+    );
+    let welcome = engine.welcome().await.unwrap();
+    assert_eq!(
+        welcome,
+        imsgd::bot::BotAction::Welcome {
+            text: imsgd::bot::registered_welcome(),
+            show_connect: false,
+        }
+    );
+}
+
+#[tokio::test]
 async fn unreachable_handle_is_rejected() {
     let harness = setup(Some("tel:+15550001111")).await;
     let err = harness

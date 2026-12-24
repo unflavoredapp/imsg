@@ -43,10 +43,9 @@ export TELEGRAM_ALLOWED_USER_IDS=123456789,987654321
 cargo run
 ```
 
-Then open the bot and send:
+Then open the bot and send `/start`. If the Apple Account is not connected, the welcome message includes a Connect Account button. After registration it shows the enabled checklist.
 
 ```text
-/start
 /send +15551234567 On my way
 /send alice@example.com On my way
 /group alice@example.com,+15551234567 Hello both
