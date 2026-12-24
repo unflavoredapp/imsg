@@ -267,6 +267,32 @@ async fn alias_group_and_history_work() {
 }
 
 #[tokio::test]
+async fn panel_and_public_status_do_not_require_a_token() {
+    let harness = setup_with(None, true).await;
+    let app = api::router(ApiState {
+        service: harness.service.clone(),
+        api_token: Some("test-token".into()),
+    });
+    let panel = app
+        .clone()
+        .oneshot(Request::builder().uri("/").body(Body::empty()).unwrap())
+        .await
+        .unwrap();
+    assert_eq!(panel.status(), StatusCode::OK);
+
+    let status = app
+        .oneshot(
+            Request::builder()
+                .uri("/public/status")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status.status(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn api_rejects_missing_token() {
     let harness = setup(None).await;
     let app = api::router(ApiState {

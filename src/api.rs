@@ -4,6 +4,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::{header::AUTHORIZATION, StatusCode};
 use axum::middleware::{self, Next};
 use axum::response::sse::{Event, KeepAlive, Sse};
+use axum::response::Html;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -29,7 +30,30 @@ pub fn router(state: ApiState) -> Router {
         .route("/v1/events", get(events))
         .layer(middleware::from_fn_with_state(state.clone(), require_token));
 
-    Router::new().merge(protected).with_state(state)
+    let public = Router::new()
+        .route("/", get(panel))
+        .route("/public/status", get(public_status));
+
+    Router::new()
+        .merge(public)
+        .merge(protected)
+        .with_state(state)
+}
+
+async fn panel() -> Html<&'static str> {
+    Html(include_str!("panel.html"))
+}
+
+async fn public_status(State(state): State<ApiState>) -> impl IntoResponse {
+    let health = state.service.health().await;
+    Json(serde_json::json!({
+        "registered": health.ok,
+        "imessage": health.ok,
+        "telegram": health.telegram_configured,
+        "delivery": health.ok,
+        "attachments": health.ok,
+        "registration_days_left": health.registration_days_left,
+    }))
 }
 
 async fn require_token(State(state): State<ApiState>, request: Request, next: Next) -> Response {
