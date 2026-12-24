@@ -1,16 +1,31 @@
+use crate::destination::Destination;
 use crate::error::{Error, Result};
-use crate::handle::Handle;
-use crate::model::{ChatMessage, ChatSummary};
+use crate::model::{ChatMessage, ChatSummary, DeliveryStatus};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use tokio::sync::Mutex;
 
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ReplyTarget {
+    pub destination: Destination,
+    #[serde(default)]
+    pub guid: Option<String>,
+}
+
 #[derive(Default, Serialize, Deserialize)]
 struct DiskState {
     messages: Vec<ChatMessage>,
     notify_chats: Vec<i64>,
-    reply_map: HashMap<String, String>,
+    reply_map: HashMap<String, ReplyTarget>,
+    #[serde(default)]
+    aliases: HashMap<String, String>,
+    #[serde(default)]
+    extra_allowed: Vec<i64>,
+    #[serde(default)]
+    groups: Vec<Destination>,
+    #[serde(default)]
+    last_health_alert: Option<String>,
 }
 
 pub struct Store {
@@ -74,6 +89,25 @@ impl Store {
             .collect()
     }
 
+    pub async fn update_status(
+        &self,
+        guid: &str,
+        status: DeliveryStatus,
+    ) -> Result<Option<ChatMessage>> {
+        let mut inner = self.inner.lock().await;
+        let mut updated = None;
+        for message in &mut inner.messages {
+            if message.guid.as_deref() == Some(guid) {
+                message.status = status.clone();
+                updated = Some(message.clone());
+            }
+        }
+        if updated.is_some() {
+            self.persist(&inner)?;
+        }
+        Ok(updated)
+    }
+
     pub async fn remember_notify_chat(&self, chat_id: i64) -> Result<()> {
         let mut inner = self.inner.lock().await;
         if !inner.notify_chats.contains(&chat_id) {
@@ -91,12 +125,16 @@ impl Store {
         &self,
         telegram_chat_id: i64,
         telegram_message_id: i64,
-        handle: &Handle,
+        destination: &Destination,
+        guid: Option<String>,
     ) -> Result<()> {
         let mut inner = self.inner.lock().await;
         inner.reply_map.insert(
             reply_key(telegram_chat_id, telegram_message_id),
-            handle.chat_id(),
+            ReplyTarget {
+                destination: destination.clone(),
+                guid,
+            },
         );
         self.persist(&inner)
     }
@@ -105,12 +143,94 @@ impl Store {
         &self,
         telegram_chat_id: i64,
         telegram_message_id: i64,
-    ) -> Option<Handle> {
-        let inner = self.inner.lock().await;
-        inner
+    ) -> Option<ReplyTarget> {
+        self.inner
+            .lock()
+            .await
             .reply_map
             .get(&reply_key(telegram_chat_id, telegram_message_id))
-            .and_then(|value| Handle::parse(value).ok())
+            .cloned()
+    }
+
+    pub async fn set_alias(&self, name: &str, destination: &str) -> Result<()> {
+        let mut inner = self.inner.lock().await;
+        inner.aliases.insert(
+            name.trim().to_ascii_lowercase(),
+            destination.trim().to_string(),
+        );
+        self.persist(&inner)
+    }
+
+    pub async fn resolve_alias(&self, name: &str) -> Option<String> {
+        self.inner
+            .lock()
+            .await
+            .aliases
+            .get(&name.trim().to_ascii_lowercase())
+            .cloned()
+    }
+
+    pub async fn aliases(&self) -> Vec<(String, String)> {
+        let mut items: Vec<_> = self
+            .inner
+            .lock()
+            .await
+            .aliases
+            .iter()
+            .map(|(name, value)| (name.clone(), value.clone()))
+            .collect();
+        items.sort();
+        items
+    }
+
+    pub async fn allow_user(&self, user_id: i64) -> Result<()> {
+        let mut inner = self.inner.lock().await;
+        if !inner.extra_allowed.contains(&user_id) {
+            inner.extra_allowed.push(user_id);
+            self.persist(&inner)?;
+        }
+        Ok(())
+    }
+
+    pub async fn extra_allowed(&self) -> Vec<i64> {
+        self.inner.lock().await.extra_allowed.clone()
+    }
+
+    pub async fn remember_group(&self, destination: &Destination) -> Result<()> {
+        if !destination.is_group() {
+            return Ok(());
+        }
+        let mut inner = self.inner.lock().await;
+        if !inner
+            .groups
+            .iter()
+            .any(|group| group.chat_id() == destination.chat_id())
+        {
+            inner.groups.push(destination.clone());
+            self.persist(&inner)?;
+        }
+        Ok(())
+    }
+
+    pub async fn groups_for(&self, handle: &crate::handle::Handle) -> Vec<Destination> {
+        self.inner
+            .lock()
+            .await
+            .groups
+            .iter()
+            .filter(|group| group.contains(handle))
+            .cloned()
+            .collect()
+    }
+
+    pub async fn should_alert(&self, key: &str) -> Result<bool> {
+        let mut inner = self.inner.lock().await;
+        if inner.last_health_alert.as_deref() == Some(key) {
+            return Ok(false);
+        }
+        inner.last_health_alert = Some(key.to_string());
+        self.persist(&inner)?;
+        Ok(true)
     }
 
     fn persist(&self, inner: &DiskState) -> Result<()> {

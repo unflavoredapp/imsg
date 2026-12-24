@@ -31,7 +31,7 @@ async fn setup_with(unreachable: Option<&str>, doctor_incomplete: bool) -> Harne
     let store = Arc::new(Store::open(dir.path()).unwrap());
     let log = dir.path().join("imsg.log");
     let inbound = dir.path().join("inbound.txt");
-    let mut transport = ImsgCliTransport::new(fixture_bin(), None)
+    let mut transport = ImsgCliTransport::new(fixture_bin(), None, dir.path().join("attachments"))
         .with_env("IMSG_TEST_LOG", log.display().to_string())
         .with_env("IMSG_TEST_INBOUND", inbound.display().to_string());
     if let Some(handle) = unreachable {
@@ -92,6 +92,7 @@ async fn bot_send_and_reply_route_to_the_same_handle() {
             message_id: 1,
             text: "/send alice@example.com hi".into(),
             reply_to_message_id: None,
+            attachment_path: None,
         })
         .await
         .unwrap();
@@ -104,6 +105,7 @@ async fn bot_send_and_reply_route_to_the_same_handle() {
             message_id: 2,
             text: "/send alice@example.com hello from telegram".into(),
             reply_to_message_id: None,
+            attachment_path: None,
         })
         .await
         .unwrap();
@@ -114,7 +116,12 @@ async fn bot_send_and_reply_route_to_the_same_handle() {
 
     harness
         .store
-        .remember_reply_target(99, 50, &imsgd::Handle::parse("alice@example.com").unwrap())
+        .remember_reply_target(
+            99,
+            50,
+            &imsgd::Destination::direct(imsgd::Handle::parse("alice@example.com").unwrap()),
+            Some("ABC-123".into()),
+        )
         .await
         .unwrap();
     let replied = engine
@@ -124,6 +131,7 @@ async fn bot_send_and_reply_route_to_the_same_handle() {
             message_id: 3,
             text: "replying here".into(),
             reply_to_message_id: Some(50),
+            attachment_path: None,
         })
         .await
         .unwrap();
@@ -146,7 +154,7 @@ async fn api_send_and_listen_inbound() {
     let harness = setup(None).await;
     let app = api::router(ApiState {
         service: harness.service.clone(),
-        api_token: None,
+        api_token: Some("test-token".into()),
     });
 
     let send = app
@@ -156,6 +164,7 @@ async fn api_send_and_listen_inbound() {
                 .method("POST")
                 .uri("/v1/messages")
                 .header("content-type", "application/json")
+                .header("authorization", "Bearer test-token")
                 .body(Body::from(
                     r#"{"to":"+15551234567","text":"hello from api"}"#,
                 ))
@@ -177,7 +186,7 @@ async fn api_send_and_listen_inbound() {
         if !history.is_empty() {
             break;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].text, "ping");
@@ -189,6 +198,91 @@ async fn incomplete_doctor_is_unhealthy() {
     let health = harness.service.health().await;
     assert!(!health.ok);
     assert!(health.detail.contains("[MISSING]"));
+}
+
+#[tokio::test]
+async fn alias_group_and_history_work() {
+    let harness = setup(None).await;
+    let engine = BotEngine::new(
+        harness.service.clone(),
+        harness.store.clone(),
+        HashSet::from([42]),
+    );
+    let alias = engine
+        .handle(IncomingTelegram {
+            user_id: 42,
+            chat_id: 99,
+            message_id: 1,
+            text: "/alias mom +15551234567".into(),
+            reply_to_message_id: None,
+            attachment_path: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        alias,
+        imsgd::bot::BotAction::Reply("saved alias mom".into())
+    );
+
+    engine
+        .handle(IncomingTelegram {
+            user_id: 42,
+            chat_id: 99,
+            message_id: 2,
+            text: "/send mom hello mom".into(),
+            reply_to_message_id: None,
+            attachment_path: None,
+        })
+        .await
+        .unwrap();
+    engine
+        .handle(IncomingTelegram {
+            user_id: 42,
+            chat_id: 99,
+            message_id: 3,
+            text: "/group alice@example.com,+15551234567 hello group".into(),
+            reply_to_message_id: None,
+            attachment_path: None,
+        })
+        .await
+        .unwrap();
+    let history = engine
+        .handle(IncomingTelegram {
+            user_id: 42,
+            chat_id: 99,
+            message_id: 4,
+            text: "/history mom".into(),
+            reply_to_message_id: None,
+            attachment_path: None,
+        })
+        .await
+        .unwrap();
+    match history {
+        imsgd::bot::BotAction::Reply(text) => assert!(text.contains("hello mom")),
+        other => panic!("unexpected action {other:?}"),
+    }
+    let log = logged(&harness.log);
+    assert!(log.contains("send tel:+15551234567 hello mom"));
+    assert!(log.contains("send mailto:alice@example.com,tel:+15551234567 hello group"));
+}
+
+#[tokio::test]
+async fn api_rejects_missing_token() {
+    let harness = setup(None).await;
+    let app = api::router(ApiState {
+        service: harness.service.clone(),
+        api_token: Some("test-token".into()),
+    });
+    let response = app
+        .oneshot(
+            Request::builder()
+                .uri("/health")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]

@@ -32,6 +32,7 @@ def main():
             print("1 step(s) incomplete. Run `imsg setup` to finish setup.")
             return 0
         print("[OK]      device.json present")
+        print("[OK]      IDS registration certificate (valid, 40d left)")
         print("All core checks passed. You can run `imsg query <handle>` or `imsg send <handle> \"hello\"`.")
         return 0
 
@@ -47,6 +48,16 @@ def main():
         handle = args[1] if len(args) > 1 else ""
         text = args[2] if len(args) > 2 else ""
         print(f"sent guid=test-guid handle={handle} text={text}")
+        return 0
+
+    if command == "send-file":
+        handle = args[1] if len(args) > 1 else ""
+        path = args[2] if len(args) > 2 else ""
+        print(f"sent attachment guid=file-guid handle={handle} file={path}")
+        return 0
+
+    if command in {"react", "edit", "unsend", "typing", "receipt"}:
+        print(f"ok {command}")
         return 0
 
     if command == "listen":

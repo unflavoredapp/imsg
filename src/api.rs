@@ -34,7 +34,7 @@ pub fn router(state: ApiState) -> Router {
 
 async fn require_token(State(state): State<ApiState>, request: Request, next: Next) -> Response {
     let Some(expected) = &state.api_token else {
-        return next.run(request).await;
+        return (StatusCode::UNAUTHORIZED, "API token is required").into_response();
     };
     let provided = request
         .headers()

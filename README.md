@@ -2,20 +2,22 @@
 
 Linux iMessage backend and private Telegram bot.
 
-`imsgd` keeps one local conversation store, exposes a localhost API, and lets a private Telegram bot send to an iMessage phone number or email. Inbound iMessages come back to the same Telegram chat, and a reply goes to that same handle.
+`imsgd` keeps one local conversation store, exposes a localhost API, and lets a private Telegram bot send to an iMessage phone number, email, or group. Inbound iMessages come back to the same Telegram chat, and a reply goes to that same destination.
 
-Every send, query, health check, and inbound event goes through a local [`imsg`](https://github.com/ehmo/imsg) CLI. `imsgd` does not include an offline transport.
+Every send, query, health check, and inbound event goes through a local [`imsg`](https://github.com/ehmo/imsg) CLI.
 
 ## What it does
 
-- `POST /v1/messages` sends text to a phone number or email
-- `GET /v1/chats` and `GET /v1/chats/{id}/messages` read local history
-- `GET /v1/events` streams new messages
-- `GET /health` reports `imsg doctor` status
-- Telegram `/send <phone-or-email> <text>` sends from a private bot chat
-- Replying to a forwarded iMessage sends back to that handle
+- Send text, link previews, photos, and files
+- Receive text, attachments, reactions, edits, unsends, typing, delivery, and read receipts
+- Reply to a forwarded iMessage, including `/react`, `/edit`, and `/unsend`
+- `/group` for a comma-separated set of handles
+- `/history`, `/alias`, and `/aliases`
+- `/allow` to add another Telegram user
+- Setup watch alerts when `imsg doctor` is unhealthy or registration is within 14 days of expiry
+- Local API requires `Authorization: Bearer <token>`
 
-The bot ignores every Telegram user who is not on `TELEGRAM_ALLOWED_USER_IDS`.
+The bot ignores every Telegram user who is not on the allowlist.
 
 ## Setup
 
@@ -31,28 +33,13 @@ Start the backend:
 cargo run
 ```
 
-Check health and send:
-
-```bash
-curl -s http://127.0.0.1:8787/health
-curl -s -X POST http://127.0.0.1:8787/v1/messages \
-  -H 'content-type: application/json' \
-  -d '{"to":"alice@example.com","text":"hello from the api"}'
-curl -s -X POST http://127.0.0.1:8787/v1/messages \
-  -H 'content-type: application/json' \
-  -d '{"to":"+15551234567","text":"hello from the api"}'
-curl -s http://127.0.0.1:8787/v1/chats
-```
+If `IMSGD_API_TOKEN` is unset, `imsgd` creates one in the state directory as `api_token`.
 
 ## Telegram bot
 
-1. Create a bot with BotFather and copy the token.
-2. Get your numeric Telegram user id.
-3. Start the service with both values:
-
 ```bash
 export TELEGRAM_BOT_TOKEN=...
-export TELEGRAM_ALLOWED_USER_IDS=123456789
+export TELEGRAM_ALLOWED_USER_IDS=123456789,987654321
 cargo run
 ```
 
@@ -62,6 +49,9 @@ Then open the bot and send:
 /start
 /send +15551234567 On my way
 /send alice@example.com On my way
+/group alice@example.com,+15551234567 Hello both
+/alias mom +15551234567
+/history mom
 ```
 
 ## Configuration
@@ -70,13 +60,13 @@ Then open the bot and send:
 | --- | --- | --- |
 | `IMSGD_BIND` | `127.0.0.1:8787` | API bind address |
 | `IMSGD_STATE_DIR` | `./data` | Local conversation store |
-| `IMSGD_API_TOKEN` | unset | Optional bearer token for the API |
+| `IMSGD_API_TOKEN` | generated | Bearer token for the API |
 | `TELEGRAM_BOT_TOKEN` | unset | Enables the Telegram bot |
 | `TELEGRAM_ALLOWED_USER_IDS` | unset | Comma-separated Telegram user ids |
 | `IMSG_BIN` | `imsg` | Path to the `imsg` CLI |
 | `IMSG_STATE_DIR` | unset | Passed through to `imsg` |
 
-Keep `./data` and any `imsg` state directory out of git. Both can contain message text and session material.
+Keep the state directory and any `imsg` state directory out of git.
 
 ## Tests
 
@@ -84,8 +74,6 @@ Keep `./data` and any `imsg` state directory out of git. Both can contain messag
 cargo test
 ```
 
-Tests drive the real `ImsgCliTransport` against `tests/support/imsg`, a fixture that implements the same CLI commands.
-
 ## Scope
 
-This first cut is text only, one Apple ID, and one private Telegram operator. Attachments, group chats, and a public bind address are later work. SMS fallback is out of scope: a number that is not on iMessage is rejected.
+SMS fallback is out of scope: a number that is not on iMessage is rejected.

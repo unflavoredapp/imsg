@@ -24,7 +24,7 @@ impl Config {
         let state_dir = env::var("IMSGD_STATE_DIR")
             .map(PathBuf::from)
             .unwrap_or_else(|_| PathBuf::from("./data"));
-        let api_token = env::var("IMSGD_API_TOKEN").ok().filter(|v| !v.is_empty());
+        let api_token = Some(load_or_create_api_token(&state_dir)?);
         let telegram_token = env::var("TELEGRAM_BOT_TOKEN")
             .ok()
             .filter(|v| !v.is_empty());
@@ -46,6 +46,30 @@ impl Config {
             imsg_state_dir: env::var("IMSG_STATE_DIR").ok().map(PathBuf::from),
         })
     }
+}
+
+fn load_or_create_api_token(state_dir: &PathBuf) -> Result<String> {
+    if let Ok(token) = env::var("IMSGD_API_TOKEN") {
+        if !token.trim().is_empty() {
+            return Ok(token);
+        }
+    }
+    std::fs::create_dir_all(state_dir)?;
+    let path = state_dir.join("api_token");
+    if path.exists() {
+        let token = std::fs::read_to_string(&path)?.trim().to_string();
+        if !token.is_empty() {
+            return Ok(token);
+        }
+    }
+    let token = uuid::Uuid::new_v4().to_string();
+    std::fs::write(&path, &token)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+    }
+    Ok(token)
 }
 
 fn parse_ids(raw: Option<String>) -> Result<HashSet<i64>> {
