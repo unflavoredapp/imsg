@@ -16,6 +16,7 @@ Every send, query, health check, and inbound event goes through a local [`imsg`]
 - `/allow` to add another Telegram user
 - Setup watch alerts when `imsg doctor` is unhealthy or registration is within 14 days of expiry
 - Local API requires `Authorization: Bearer <token>`
+- `/` serves the iMsgAgent panel, and `/public/status` reports registration state without message contents
 
 The bot ignores every Telegram user who is not on the allowlist.
 

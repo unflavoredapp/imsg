@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>iMsgAgent</title>
+  <style>
+    :root { color-scheme: dark; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: ui-sans-serif, system-ui, sans-serif;
+      background: #0f1115;
+      color: #f4f1ea;
+    }
+    main {
+      max-width: 42rem;
+      margin: 0 auto;
+      padding: 3rem 1.25rem 4rem;
+    }
+    h1 { font-size: 2rem; margin: 0 0 0.5rem; }
+    p { line-height: 1.5; color: #c8c2b6; }
+    .card {
+      margin-top: 1.5rem;
+      padding: 1.25rem;
+      border: 1px solid #2a2f3a;
+      border-radius: 16px;
+      background: #171b22;
+    }
+    .row {
+      display: flex;
+      justify-content: space-between;
+      gap: 1rem;
+      padding: 0.7rem 0;
+      border-bottom: 1px solid #2a2f3a;
+    }
+    .row:last-child { border-bottom: 0; }
+    .ok { color: #8fd19e; }
+    .wait { color: #e0b15a; }
+    a.button {
+      display: inline-block;
+      margin-top: 1rem;
+      padding: 0.75rem 1rem;
+      border-radius: 999px;
+      background: #f4f1ea;
+      color: #0f1115;
+      text-decoration: none;
+      font-weight: 650;
+    }
+    code { color: #f4f1ea; }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Welcome to iMsgAgent</h1>
+    <p id="lead">Connect your Apple Account</p>
+    <div class="card" id="status">
+      <div class="row"><span>iMessage</span><span class="wait">checking</span></div>
+      <div class="row"><span>Telegram inbox</span><span class="wait">checking</span></div>
+      <div class="row"><span>Delivery tracking</span><span class="wait">checking</span></div>
+      <div class="row"><span>Attachments</span><span class="wait">checking</span></div>
+    </div>
+    <a class="button" href="https://t.me/iMsgAgent">Open iMsgAgent</a>
+    <div class="card">
+      <p>Registration needs a one-day Apple Silicon Mac rental. Rent AWS EC2 Mac <code>mac2.metal</code> in US East, sign the registration, then keep the session on this Linux server.</p>
+    </div>
+  </main>
+  <script>
+    const labels = {
+      imessage: "iMessage",
+      telegram: "Telegram inbox",
+      delivery: "Delivery tracking",
+      attachments: "Attachments"
+    };
+    function mark(on) {
+      return on ? '<span class="ok">enabled</span>' : '<span class="wait">waiting</span>';
+    }
+    async function refresh() {
+      const response = await fetch("/public/status", { cache: "no-store" });
+      const data = await response.json();
+      document.getElementById("lead").textContent = data.registered
+        ? "Apple Account connected"
+        : "Connect your Apple Account";
+      document.getElementById("status").innerHTML = Object.entries(labels).map(([key, label]) => {
+        return `<div class="row"><span>${label}</span>${mark(Boolean(data[key]))}</div>`;
+      }).join("");
+    }
+    refresh();
+    setInterval(refresh, 15000);
+  </script>
+</body>
+</html>
