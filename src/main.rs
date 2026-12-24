@@ -18,9 +18,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let config = Config::from_env()?;
     let store = Arc::new(Store::open(&config.state_dir)?);
+    let attachments_dir = config.state_dir.join("attachments");
     let transport: Arc<dyn Transport> = Arc::new(ImsgCliTransport::new(
         config.imsg_bin.clone(),
         config.imsg_state_dir.clone(),
+        attachments_dir.clone(),
     ));
 
     let telegram_configured = config.telegram_token.is_some();
@@ -48,10 +50,21 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             store.clone(),
             config.allowed_user_ids.clone(),
         ));
-        let runtime = Arc::new(TelegramRuntime::new(token, engine, service.clone())?);
+        let runtime = Arc::new(TelegramRuntime::new(
+            token,
+            engine,
+            service.clone(),
+            attachments_dir.join("telegram"),
+        )?);
+        let watch = runtime.clone();
         tokio::spawn(async move {
             if let Err(err) = runtime.run().await {
                 tracing::error!(error = %err, "telegram runtime stopped");
+            }
+        });
+        tokio::spawn(async move {
+            if let Err(err) = watch.watch_setup().await {
+                tracing::error!(error = %err, "setup watch stopped");
             }
         });
         tracing::info!("telegram bot polling started");
