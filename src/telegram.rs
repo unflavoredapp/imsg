@@ -88,6 +88,9 @@ impl TelegramRuntime {
                 if let Some(message) = update.message {
                     self.handle_message(message).await?;
                 }
+                if let Some(callback) = update.callback_query {
+                    self.handle_callback(callback).await?;
+                }
             }
         }
     }
@@ -181,14 +184,47 @@ impl TelegramRuntime {
                 attachment_path,
             })
             .await?;
-        if let BotAction::Reply(reply) = action {
-            let sent_id = self
-                .send_message(message.chat.id, &reply, Some(message.message_id))
-                .await?;
-            if let Some(target) = self.reply_destination_from_text(&reply).await {
-                self.service
-                    .store()
-                    .remember_reply_target(message.chat.id, sent_id, &target, None)
+        self.dispatch_action(message.chat.id, Some(message.message_id), action)
+            .await
+    }
+
+    async fn handle_callback(&self, callback: TelegramCallback) -> Result<()> {
+        let Some(user) = callback.from else {
+            return Ok(());
+        };
+        self.answer_callback(&callback.id).await?;
+        if !self.engine.allowed(user.id).await {
+            return Ok(());
+        }
+        let Some(chat) = callback.message.as_ref().map(|message| message.chat.id) else {
+            return Ok(());
+        };
+        if callback.data.as_deref() == Some("connect_account") {
+            let action = self.engine.connect_account().await?;
+            self.dispatch_action(chat, None, action).await?;
+        }
+        Ok(())
+    }
+
+    async fn dispatch_action(
+        &self,
+        chat_id: i64,
+        reply_to: Option<i64>,
+        action: BotAction,
+    ) -> Result<()> {
+        match action {
+            BotAction::Ignore => {}
+            BotAction::Reply(reply) => {
+                let sent_id = self.send_message(chat_id, &reply, reply_to).await?;
+                if let Some(target) = self.reply_destination_from_text(&reply).await {
+                    self.service
+                        .store()
+                        .remember_reply_target(chat_id, sent_id, &target, None)
+                        .await?;
+                }
+            }
+            BotAction::Welcome { text, show_connect } => {
+                self.send_welcome(chat_id, &text, show_connect, reply_to)
                     .await?;
             }
         }
@@ -296,7 +332,10 @@ impl TelegramRuntime {
             .query(&[
                 ("timeout", "25".to_string()),
                 ("offset", offset.to_string()),
-                ("allowed_updates", "[\"message\"]".to_string()),
+                (
+                    "allowed_updates",
+                    "[\"message\",\"callback_query\"]".to_string(),
+                ),
             ])
             .send()
             .await
@@ -313,6 +352,50 @@ impl TelegramRuntime {
         }
     }
 
+    async fn send_welcome(
+        &self,
+        chat_id: i64,
+        text: &str,
+        show_connect: bool,
+        reply_to: Option<i64>,
+    ) -> Result<i64> {
+        let mut payload = json!({
+            "chat_id": chat_id,
+            "text": text,
+        });
+        if let Some(reply_to) = reply_to {
+            payload["reply_to_message_id"] = json!(reply_to);
+        }
+        if show_connect {
+            payload["reply_markup"] = json!({
+                "inline_keyboard": [[{
+                    "text": "Connect Account",
+                    "callback_data": "connect_account"
+                }]]
+            });
+        }
+        self.post_message(payload).await
+    }
+
+    async fn answer_callback(&self, callback_id: &str) -> Result<()> {
+        let response = self
+            .client
+            .post(self.method("answerCallbackQuery"))
+            .json(&json!({ "callback_query_id": callback_id }))
+            .send()
+            .await
+            .map_err(telegram_error)?;
+        let body: TelegramResponse<bool> = response.json().await.map_err(telegram_error)?;
+        if body.ok {
+            Ok(())
+        } else {
+            Err(Error::Telegram(
+                body.description
+                    .unwrap_or_else(|| "answerCallbackQuery failed".into()),
+            ))
+        }
+    }
+
     async fn send_message(&self, chat_id: i64, text: &str, reply_to: Option<i64>) -> Result<i64> {
         let mut payload = json!({
             "chat_id": chat_id,
@@ -321,6 +404,10 @@ impl TelegramRuntime {
         if let Some(reply_to) = reply_to {
             payload["reply_to_message_id"] = json!(reply_to);
         }
+        self.post_message(payload).await
+    }
+
+    async fn post_message(&self, payload: serde_json::Value) -> Result<i64> {
         let response = self
             .client
             .post(self.method("sendMessage"))
@@ -357,6 +444,15 @@ struct TelegramResponse<T> {
 #[derive(Debug, Deserialize)]
 struct TelegramUpdate {
     update_id: i64,
+    message: Option<TelegramMessage>,
+    callback_query: Option<TelegramCallback>,
+}
+
+#[derive(Debug, Deserialize)]
+struct TelegramCallback {
+    id: String,
+    from: Option<TelegramUser>,
+    data: Option<String>,
     message: Option<TelegramMessage>,
 }
 

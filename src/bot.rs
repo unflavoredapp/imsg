@@ -21,6 +21,7 @@ pub struct IncomingTelegram {
 pub enum BotAction {
     Ignore,
     Reply(String),
+    Welcome { text: String, show_connect: bool },
 }
 
 pub struct BotEngine {
@@ -63,7 +64,10 @@ impl BotEngine {
             }
         }
 
-        if text == "/start" || text == "/help" {
+        if text == "/start" {
+            return self.welcome().await;
+        }
+        if text == "/help" {
             return Ok(BotAction::Reply(help_text()));
         }
         if text == "/health" {
@@ -270,6 +274,36 @@ impl BotEngine {
         }
     }
 
+    pub async fn welcome(&self) -> Result<BotAction> {
+        let health = self.service.health().await;
+        if health.ok {
+            Ok(BotAction::Welcome {
+                text: registered_welcome(),
+                show_connect: false,
+            })
+        } else {
+            Ok(BotAction::Welcome {
+                text: connect_welcome(),
+                show_connect: true,
+            })
+        }
+    }
+
+    pub async fn connect_account(&self) -> Result<BotAction> {
+        let health = self.service.health().await;
+        if health.ok {
+            Ok(BotAction::Welcome {
+                text: registered_welcome(),
+                show_connect: false,
+            })
+        } else {
+            Ok(BotAction::Reply(format!(
+                "Apple Account is not connected yet.\n\n{}",
+                health.detail
+            )))
+        }
+    }
+
     async fn health_text(&self) -> String {
         let health = self.service.health().await;
         let state = if health.ok { "ok" } else { "degraded" };
@@ -303,6 +337,22 @@ impl BotEngine {
             format!("iMessage from {sender}\n{text}")
         }
     }
+}
+
+pub fn connect_welcome() -> String {
+    "Welcome to iMsgAgent\n\nConnect your Apple Account".into()
+}
+
+pub fn registered_welcome() -> String {
+    [
+        "Welcome to iMsgAgent",
+        "",
+        "✓ iMessage enabled",
+        "✓ Telegram inbox enabled",
+        "✓ Delivery tracking enabled",
+        "✓ Attachments enabled",
+    ]
+    .join("\n")
 }
 
 pub fn help_text() -> String {
